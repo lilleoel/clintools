@@ -96,10 +96,24 @@
 
 wr.fig <- function(df, id, group, components, caption = NULL){
    dwr <- df
-   # Definer hierarki
 
+
+   # Labels til figuren: brug navnet hvis det findes, ellers kolonnenavnet
+   comp_labels <- names(components)
+   if (is.null(comp_labels)) comp_labels <- rep("", length(components))
+   comp_labels[is.na(comp_labels) | comp_labels == ""] <-
+      components[is.na(comp_labels) | comp_labels == ""]
+   comp_labels <- unname(comp_labels)
+   components  <- unname(components)
+
+   if (anyDuplicated(comp_labels)) {
+      stop("Component labels must be unique: ",
+           paste(comp_labels[duplicated(comp_labels)], collapse = ", "))
+   }
+
+   # Definer hierarki
    if(is.null(caption)){
-      if(class(dwr[[group]]) == "factor"){
+      if(is.factor(dwr[[group]])){
          groups <- levels(droplevels(dwr[[group]]))
       }else{
          groups <- unique(dwr[[group]])
@@ -129,7 +143,7 @@ wr.fig <- function(df, id, group, components, caption = NULL){
                             fu="time",data=dwr)
 
    mm <- data.frame(`no`=1:length(components),
-                    `components`=components,
+                    `components`=comp_labels,
                     `wins`=m1$wins,
                     `loss`=m1$loss,
                     `total`=(m1$total.loss+m1$total.ties+m1$total.wins))
@@ -149,10 +163,9 @@ wr.fig <- function(df, id, group, components, caption = NULL){
    mml$prop_txt[mml$type %in% c("wins_cumm","loss_cumm")] <- ""
    mml$prop[mml$type == "windiff"] <- NA
 
-   mml$components <- as.factor(mml$components)
-   mml$components <- factor(mml$components,levels=c("\n\nWin ratio",rev(components)))
+   mml$components <- factor(mml$components,
+                            levels=c("\n\nWin ratio",rev(comp_labels)))
 
-   mml$type <- as.factor(mml$type)
    mml$type <- factor(mml$type, levels=c("wins_cumm","wins","ties",
                                          "loss","loss_cumm","windiff"))
 

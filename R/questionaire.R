@@ -912,6 +912,8 @@ questionaire <- function(df,id,questions,scale,prefix="",...){
       if(length(questions) != 26) stop("There must be 26 questions to calculate WHOQOL-BREF")
       d <- df[,c(id,questions)]
       d[,questions] <- lapply(d[,questions],as.numeric)
+      # Values outside 1-5 (e.g. -99) are treated as missing
+      d[,questions] <- lapply(d[,questions], function(x){ x[!is.na(x) & (x < 1 | x > 5)] <- NA; x })
 
       # Change reverse questions
       recoding_rules <- list(
@@ -921,6 +923,12 @@ questionaire <- function(df,id,questions,scale,prefix="",...){
          d[,questions[rule$indices]] <- lapply(d[,questions[rule$indices]],
                                                function(x) dplyr::recode(x, !!!rule$mapping))
       }
+
+      # Total item mean (range 1-5) across all 26 items after reverse scoring
+      # Set to missing if more than 20% of items (> 5 of 26) are missing
+      n_miss_tot <- rowSums(is.na(d[,questions]))
+      d$whoqolbref_mean <- rowMeans(d[,questions], na.rm=T)
+      d$whoqolbref_mean[n_miss_tot > 5] <- NA
 
       # Calculate domains
       domains <- list(
@@ -1558,6 +1566,7 @@ questionaire <- function(df,id,questions,scale,prefix="",...){
             `prfq_cm`="PRFQ Certainty about Mental States",
             `prfq_ic`="PRFQ Interest and Curiosity in Mental States",
 
+            `whoqolbref_mean`="WHOQOL-BREF Total item mean (1-5)",
             `whoqolbref_oa`="WHOQOL-BREF Overall QoL and general health",
             `whoqolbref_phys`="WHOQOL-BREF Physical health",
             `whoqolbref_psych`="WHOQOL-BREF Psychological",

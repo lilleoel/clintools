@@ -13,7 +13,7 @@
 #'    only_stats, strata.fixed, strata.random,
 #'    time.to, present.missing, conf.level,
 #'    zeroonetoyn,
-#'    markdown, caption, rd)
+#'    markdown, caption, rd, nnt, nnt.adverse, mcid, mcid.sd, mcid.note, fast)
 #'
 #' @param df dataframe. (`df`)
 #' @param strata Column name of stratification (`string`)
@@ -39,6 +39,28 @@
 #' @param markdown default is true and output is pander, while false output is a dataframe (`boolean`)
 #' @param caption Table caption only in use when markdown is true (`string`)
 #' @param rd if risk difference should be added as an output for logistic regressions (`boolean`)
+#' @param nnt if number needed to treat should be added as an output for logistic regressions (`boolean`).
+#'   NNT = 1/|RD|, derived from the marginal (standardised) risk difference, rounded up to whole patients.
+#'   Always positive and labelled NNTB (benefit) or NNTH (harm) for the second level of `strata`
+#'   compared with the first. When the RD confidence interval includes 0, the interval is shown as
+#'   in Altman (BMJ 1998): `NNTB a (NNTB b to inf to NNTH c)`. (`boolean`)
+#' @param nnt.adverse if the event is undesirable (default), fewer events means benefit (NNTB).
+#'   Set to `FALSE` for desirable events, e.g. remission. (`boolean`)
+#' @param mcid minimal clinically important difference for numeric variables. `FALSE` (default)
+#'   shows no column. `TRUE` shows SD/2 of each numeric variable.
+#'   A named list, e.g. `list("GSI (short)" = 0.3, "GSI (long)" = "GSI (baseline)")`, sets
+#'   defined values (numeric) or uses SD/2 of another column (character, e.g. baseline, as
+#'   recommended by Norman et al. Med Care 2003;41:582-92); variables not in the list get SD/2.
+#'   Values calculated as SD/2 are marked with *. (`boolean` or `list`)
+#' @param mcid.sd which participants the SD for SD/2 is calculated from: `"pooled"` (default,
+#'   both groups) or `"control"` (first level of `strata` only). (`string`)
+#' @param mcid.note footnote shown below the table when at least one MCID is calculated as SD/2.
+#'   `NULL` (default) uses a standard text citing Norman et al. (Med Care 2003); any string replaces it.
+#'   With `markdown = TRUE` it is printed under the table. With `markdown = FALSE` it is kept as
+#'   `attr(x, "note")`, survives `rbind()` of several tables, and is printed by `pander::pander()`. (`string`)
+#' @param fast If TRUE, uses faster but less exact estimation: glmer is fitted once with
+#'   nAGQ = 0 and no derivative checks, and Wald confidence intervals replace profile
+#'   likelihood intervals for glm and lmer. Use for exploration; use FALSE for final results. (`boolean`)
 #'
 #' @return Returns summarised information in dataframe.
 #'
@@ -85,8 +107,12 @@ tbl <- function(df,strata = NULL,vars,
              time.to = NA, present.missing = "dynamic", conf.level = 0.95,
              zeroonetoyn = T,
              markdown=T, caption="",
-             rd=T){
+             rd=T, nnt=F, nnt.adverse=T, mcid=F, mcid.sd="pooled",
+             mcid.note=NULL,
+             fast=F){
 d <- df
+note <- NULL
+
 if(!is.null(strata)){
    d[[strata]] <- as.factor(d[[strata]])
    strata_list <- levels(d[[strata]])
@@ -317,7 +343,8 @@ numeric2groups <- function(d,var,strata,strata_list,test,digs_s,digs_p,
       tst <- coin::wilcox_test(y ~ g | block, data = dfve, distribution = "asymptotic")
 
       # Hodges–Lehmann estimat og CI
-      hl <-  wilcox.test(y ~ g, data=dfve, conf.int = T,conf.level=conf.level)
+      hl <-  wilcox.test(y[g == strata_list[2]], y[g == strata_list[1]],
+                         conf.int = T, conf.level = conf.level)
 
       est <- format(round(hl$estimate[[1]],digs_s),nsmall=digs_s)
       lcl <- format(round(hl$conf.int[[1]],digs_s),nsmall=digs_s)
@@ -360,8 +387,12 @@ numeric2groups <- function(d,var,strata,strata_list,test,digs_s,digs_p,
          m1 <- lme4::lmer(formel,data=d)
          est <- format(round(fixef(m1)[grepl(strata,names(fixef(m1)))],digs_s),nsmall=digs_s)
 
-         ci <- tryCatch(confint(m1,level=conf.level)
-                  ,error=function(e) e, warning=function(w) w)
+         if(fast){
+            ci <- confint(m1, parm="beta_", method="Wald", level=conf.level)
+         }else{
+            ci <- tryCatch(confint(m1,level=conf.level)
+                           ,error=function(e) e, warning=function(w) w)
+         }
          if(any(class(ci) %in% c("error","try-error","warning"))){
             ci <- confint(m1, method="Wald",level=conf.level)
          }
@@ -431,6 +462,12 @@ factorXgroups <- function(d,var,strata,strata_list,test,digs_s,digs_p,
       m <- d[complete.cases(d[,colnames(d) %in% c(var,strata,strata.fixed,strata.random)]),]
 
       if(!is.na(strata.random)){
+         if(fast){
+            # Hurtig: ét forsøg med nAGQ = 0 og uden gradient-tjek
+            m1 <- tryCatch(lme4::glmer(formel, data = m, family=binomial(log), nAGQ = 0,
+                                       control=glmerControl(optimizer="nloptwrap", calc.derivs=FALSE)),
+                           error=function(e) e, warning=function(w) w)
+         }else{
          m1 <- tryCatch(lme4::glmer(formel, data = m,
                                     family=binomial(log)),error=function(e) e, warning=function(w) w)
 
@@ -442,6 +479,7 @@ factorXgroups <- function(d,var,strata,strata_list,test,digs_s,digs_p,
             m1 <- tryCatch(lme4::glmer(formel, data = m,
                                        family=binomial(log), control=glmerControl(optimizer="bobyqa")),error=function(e) e, warning=function(w) w)
          }
+         }
 
          if(!(any(class(m1) %in% c("error","try-error","warning")))){ out$txt <- "glmer" }
          if(any(class(m1) %in% c("error","try-error","warning"))){
@@ -449,13 +487,13 @@ factorXgroups <- function(d,var,strata,strata_list,test,digs_s,digs_p,
             formel <- gsub("\\(1 \\|","",formel)
             formel <- gsub("\\)","",formel)
             tmp_d <- d
-            tmp_d[[j]] <- as.numeric(as.factor(tmp_d[[j]]))-1
+            tmp_d[[var]] <- as.numeric(as.factor(tmp_d[[var]]))-1
             m1 <- glm(as.formula(formel), data = tmp_d, family=poisson(link = "log"))
             out$txt <- "glm"
          }
       }else{
          tmp_d <- d
-         tmp_d[[j]] <- as.numeric(as.factor(tmp_d[[j]]))-1
+         tmp_d[[var]] <- as.numeric(as.factor(tmp_d[[var]]))-1
 
          m1 <- tryCatch(glm(formel, data = tmp_d, family=binomial(log)),error=function(e) e, warning=function(w) w)
          if(any(class(m1) %in% c("error","try-error","warning"))){
@@ -469,13 +507,25 @@ factorXgroups <- function(d,var,strata,strata_list,test,digs_s,digs_p,
       if(out$txt == "glm"){
          est <- format(round(exp(coef(m1))[grepl(strata,names(coef(m1)))],digs_s),nsmall=digs_s)
 
-         ci <- try(exp(confint(m1,level=conf.level)),silent=T)
-         if("try-error" %in% class(ci)) ci <- exp(confint.default(m1,conf.level=conf.level))
+         if(family(m1)$family == "poisson"){
+            # Modified Poisson: robuste (sandwich) SE'er til både CI og p
+            Vr   <- sandwich::vcovHC(m1, type = "HC0")
+            ci   <- exp(lmtest::coefci(m1, vcov. = Vr, level = conf.level))
+            ct   <- lmtest::coeftest(m1, vcov. = Vr)
+            pval <- ct[grepl(strata, rownames(ct)), 4]
+         }else{
+            if(fast){
+               ci <- exp(confint.default(m1,level=conf.level))
+            }else{
+               ci <- try(exp(confint(m1,level=conf.level)),silent=T)
+               if("try-error" %in% class(ci)) ci <- exp(confint.default(m1,level=conf.level))
+            }
+            pval <- parameters::p_value(m1)
+            pval <- pval[grepl(strata,pval$Parameter),"p"]
+         }
+
          lcl <- format(round(ci[grepl(strata,rownames(ci)),1],digs_s),nsmall=digs_s)
          ucl <- format(round(ci[grepl(strata,rownames(ci)),2],digs_s),nsmall=digs_s)
-
-         pval <- parameters::p_value(m1)
-         pval <- pval[grepl(strata,pval$Parameter),"p"]
 
       }else if(out$txt == "glmer"){
          res <- exp(cbind(fixef(m1), confint(m1, method = 'Wald',level=conf.level)[-1,]))
@@ -490,106 +540,73 @@ factorXgroups <- function(d,var,strata,strata_list,test,digs_s,digs_p,
       # --- RD start ---
       if(length(unique(m[[var]])) == 1){
          out$rdci <- NA
+         out$nntci <- NA
       }else{
-         # --- RD start ---
-         # Byg newdata (nd) ud fra model.frame så alle predictor-navne + factor-levels er præcis som i modellen
-         mf <- tryCatch(model.frame(m1), error = function(e) model.frame(formula(m1), data = m))
+         mf   <- model.frame(m1)
+         sv   <- intersect(names(mf), c(strata, make.names(strata)))[1]
+         levs <- levels(as.factor(mf[[sv]]))
+         nd0  <- mf; nd0[[sv]] <- factor(levs[1], levels = levs)
+         nd1  <- mf; nd1[[sv]] <- factor(levs[2], levels = levs)
+         tt   <- delete.response(terms(m1))
 
-         # response- og predictor-navne i model-frame
-         mf_names <- names(mf)
-         resp_name <- mf_names[1]
-         preds <- mf_names[-1]
-
-         # Find hvad strata hedder i model-frame (håndterer både "strata" og syntaktiske navne)
-         possible <- c(strata, make.names(strata))
-         strata_in_mf <- intersect(preds, possible)
-         if(length(strata_in_mf) == 0){
-            # forsøg match uden ikke-alfanumeriske tegn
-            clean <- function(x) gsub("[^[:alnum:]]", "", x)
-            matches <- which(clean(preds) == clean(strata))
-            if(length(matches)) strata_in_mf <- preds[matches[1]]
+         if(out$txt == "glm"){
+            b  <- coef(m1)
+            X0 <- model.matrix(tt, nd0, xlev = m1$xlevels)
+            X1 <- model.matrix(tt, nd1, xlev = m1$xlevels)
+            V  <- if(family(m1)$family == "poisson") sandwich::vcovHC(m1, type = "HC0") else vcov(m1)
+         }else{
+            b  <- fixef(m1)
+            X0 <- model.matrix(tt, nd0)
+            X1 <- model.matrix(tt, nd1)
+            V  <- as.matrix(vcov(m1))
          }
-         if(length(strata_in_mf) == 0){
-            stop("Kunne ikke finde 'strata' blandt modellens prediktorer. Tjek navne.")
-         }
+         b  <- b[!is.na(b)]
+         X0 <- X0[, names(b), drop = FALSE]
+         X1 <- X1[, names(b), drop = FALSE]
+         V  <- as.matrix(V)[names(b), names(b)]
 
-         # Start nd som to kopier af første observation i mf (bevarer factor-struktur)
-         nd <- mf[rep(1, 2), , drop = FALSE]
+         # Marginal (standardiseret) RD: gennemsnit over alle patienters covariater
+         p0 <- exp(drop(X0 %*% b))
+         p1 <- exp(drop(X1 %*% b))
+         rd <- mean(p1) - mean(p0)
 
-         # Sæt default værdier for alle prediktorer (undtagen strata som sættes separat)
-         for(v in preds){
-            if(v == strata_in_mf) next
-            colv <- mf[[v]]
-            if(is.factor(colv)){
-               # vælg reference-level (første) som default
-               nd[[v]] <- factor(rep(levels(colv)[1], 2), levels = levels(colv))
-            } else if(is.numeric(colv)){
-               nd[[v]] <- rep(mean(colv, na.rm = TRUE), 2)
-            } else {
-               # fallback: kopier eksisterende værdi
-               nd[[v]] <- rep(colv[1], 2)
+         # Delta-metode med fuld kovarians
+         g     <- colMeans(p1 * X1) - colMeans(p0 * X0)
+         se_rd <- sqrt(drop(t(g) %*% V %*% g))
+
+         z <- qnorm(1 - (1 - conf.level)/2)
+         out$rdci <- paste0(
+            format(round(rd, digs_s), nsmall = digs_s), " (",
+            format(round(rd - z*se_rd, digs_s), nsmall = digs_s), ";",
+            format(round(rd + z*se_rd, digs_s), nsmall = digs_s), ")")
+
+         # --- NNT (1/|RD|), Altman 1998 ---
+         # Altid positiv. NNTB/NNTH angiver retningen for andet niveau af strata
+         # i forhold til første (her Short-term vs Long-term)
+         if(nnt){
+            inf_sym <- "\u221e"
+            nnt_val <- function(x){
+               if(!is.finite(x) || x == 0) return(inf_sym)
+               lab <- if((x < 0) == nnt.adverse) "NNTB" else "NNTH"
+               paste(lab, ceiling(1/abs(x)))
+            }
+            rd_l <- rd - z*se_rd
+            rd_u <- rd + z*se_rd
+            if(rd_l > 0 | rd_u < 0){
+               # CI udelukker 0: samme retning hele vejen, så label kun på estimatet
+               b <- c(rd_l, rd_u)[order(-abs(c(rd_l, rd_u)))]
+               out$nntci <- paste0(nnt_val(rd), " (",
+                                   sub("^NNT[BH] ", "", nnt_val(b[1])), ";",
+                                   sub("^NNT[BH] ", "", nnt_val(b[2])), ")")
+            }else{
+               # CI inkluderer 0: NNT-intervallet går gennem uendelig
+               b1 <- if(rd >= 0) rd_u else rd_l   # samme side som estimatet
+               b2 <- if(rd >= 0) rd_l else rd_u
+               out$nntci <- paste0(nnt_val(rd), " (", nnt_val(b1), " to ", inf_sym,
+                                   " to ", nnt_val(b2), ")")
             }
          }
 
-         # Sæt strata-rækkerne: hvis faktor -> brug de to første levels; hvis numerisk -> brug to unikke værdier hvis muligt
-         col_strata <- mf[[strata_in_mf]]
-         if(is.factor(col_strata)){
-            levs <- levels(col_strata)
-            if(length(levs) < 2) stop("Strata har mindre end 2 niveauer i data.")
-            nd[[strata_in_mf]] <- factor(c(levs[1], levs[2]), levels = levs)
-         } else {
-            uniqv <- sort(unique(col_strata))
-            if(length(uniqv) >= 2){
-               nd[[strata_in_mf]] <- uniqv[1:2]
-            } else {
-               # default fallback (hvis kun én numerisk værdi findes)
-               nd[[strata_in_mf]] <- c(0,1)
-            }
-         }
-
-         # Check: hvis outcome er 0 i alle obs (eller 1 i alle), så returner NA for estimering (predict vil fejle/degenerere)
-         resp_vec <- model.response(mf)
-         if(all(resp_vec == 0) || all(resp_vec == 1)){
-            out$rdci <- NA
-            # (du kan også sætte out$estci/out$pval <- NA hvis ønsket)
-         } else {
-            if(out$txt == "glm"){
-               # glm: predict med se.fit (newdata har nu alle de rigtige columns)
-               p <- predict(m1, newdata = nd, type = "response", se.fit = TRUE)
-               p0 <- as.numeric(p$fit[1]); p1 <- as.numeric(p$fit[2])
-               rd <- p1 - p0
-               # konservativ antagelse: var(rd) = var(p0)+var(p1) (vi antager ingen kovarians)
-               se_rd <- sqrt((p$se.fit[1])^2 + (p$se.fit[2])^2)
-            } else if(out$txt == "glmer"){
-               # glmer: delta-metode på fixed effects (marginal på populationens niveau)
-               X <- model.matrix(delete.response(terms(m1)), nd)
-               V <- as.matrix(vcov(m1))
-               fit <- X %*% fixef(m1)              # linear predictor (2 x 1)
-               pfit <- 1/(1 + exp(-fit))           # probabilities (2 x 1)
-               rd <- as.numeric(pfit[2] - pfit[1])
-               # gradient for hver række: each row i X multipliceres med p*(1-p)
-               grad <- sweep(X, 1, as.numeric(pfit * (1 - pfit)), FUN = "*")  # 2 x k
-               # varians for hver pred. sandsynlighed
-               var_each <- diag(grad %*% V %*% t(grad))
-               # varians for forskel = var(p1)+var(p0) - 2*cov(p1,p0)
-               # vi kan estimere cov via off-diagonal i grad %*% V %*% t(grad)
-               cov_mat <- grad %*% V %*% t(grad)
-               var_rd <- var_each[1] + var_each[2] - 2 * cov_mat[1,2]
-               se_rd <- sqrt(max(var_rd, 0))  # undgå negative pga. numerik
-            } else {
-               stop("Ukendt modeltype i out$txt: skal være 'glm' eller 'glmer'.")
-            }
-
-            alpha <- 1 - conf.level
-            lcl_rd <- rd - qnorm(1 - alpha/2) * se_rd
-            ucl_rd <- rd + qnorm(1 - alpha/2) * se_rd
-
-            out$rdci <- paste0(
-               format(round(rd, digs_s), nsmall = digs_s), " (",
-               format(round(lcl_rd, digs_s), nsmall = digs_s), ";",
-               format(round(ucl_rd, digs_s), nsmall = digs_s), ")"
-            )
-         }
       }
       # --- RD slut ---
 
@@ -643,7 +660,7 @@ factorXgroups <- function(d,var,strata,strata_list,test,digs_s,digs_p,
 
 
 # ACTUAL ----
-if(any(!is.na(tests))){
+if(any(!is.na(tests)) | !isFALSE(mcid)){
    tsts <- NULL
    if(any(is.na(test.vars))){
       tsts$var <- vars[vars %in% colnames(d)]
@@ -651,7 +668,7 @@ if(any(!is.na(tests))){
       tsts$var <- test.vars
    }
    tsts <- data.frame(tsts)
-   for(i in tests){
+   for(i in tests[!is.na(tests)]){
       tmp <- NULL
       for(j in tsts$var){
          # if(is.null(d[[vars[j]]])) next
@@ -667,18 +684,56 @@ if(any(!is.na(tests))){
 
          tmp$var <- c(tmp$var,j)
          if(!is.null(res)){
-            tmp[[res$txt]] <- c(tmp[[res$txt]],res$estci)
-            if(rd) tmp[[paste0("rd.",res$txt)]] <- c(tmp[[paste0("rd.",res$txt)]], res$rdci)
-            tmp[[paste0("pval.",res$txt)]] <- c(tmp[[paste0("pval.",res$txt)]],res$pval)
+            # Ny kolonne midt i løkken fyldes op med NA for tidligere variabler
+            add <- function(nm, val){
+               cur <- tmp[[nm]]
+               if(is.null(cur)) cur <- rep(NA, length(tmp$var)-1)
+               c(cur, if(is.null(val)) NA else val)
+            }
+            tmp[[res$txt]] <- add(res$txt, res$estci)
+            if(rd) tmp[[paste0("rd.",res$txt)]] <- add(paste0("rd.",res$txt), res$rdci)
+            if(nnt) tmp[[paste0("nnt.",res$txt)]] <- add(paste0("nnt.",res$txt), res$nntci)
+            tmp[[paste0("pval.",res$txt)]] <- add(paste0("pval.",res$txt), res$pval)
          }else{
-            tmp[[names(tmp)[2]]] <- c(tmp[[names(tmp)[2]]],NA)
-            tmp[[names(tmp)[3]]] <- c(tmp[[names(tmp)[3]]],NA)
-            if(rd) tmp[[names(tmp)[4]]] <- c(tmp[[names(tmp)[4]]],NA)
+            for(nm in setdiff(names(tmp),"var")) tmp[[nm]] <- c(tmp[[nm]],NA)
          }
       }
       if(length(unique(lengths(tmp))) > 1) stop("Some statistical analysis did not converge, try to run analyses one at a time!")
       tmp <- data.frame(tmp)
       tsts <- merge(tsts,tmp,by="var",all=T)
+   }
+   # MCID ----
+   # Definerede værdier vises som de er; beregnede (SD/2) markeres med *
+   if(!isFALSE(mcid)){
+      star <- if(markdown) "\\*" else "*"
+      tsts$mcid <- sapply(tsts$var, function(v){
+         if(!(class(d[[v]]) %in% c("numeric","integer"))) return(NA)
+         spec <- if(!is.null(names(mcid)) && v %in% names(mcid)) mcid[[v]] else NULL
+         # Tal gemt som tekst (fx fra c()) tolkes som tal
+         if(is.character(spec) && !(spec %in% colnames(d)) &&
+            !is.na(suppressWarnings(as.numeric(spec)))) spec <- as.numeric(spec)
+         # Tekst der hverken er tal eller en kolonne: stop med en tydelig fejl
+         if(is.character(spec) && !(spec %in% colnames(d)))
+            stop("mcid: kolonnen '", spec, "' findes ikke (angivet for '", v, "')")
+         if(is.numeric(spec)){
+            format(round(spec,digs_s),nsmall=digs_s)
+         }else{
+            x <- if(is.character(spec)) d[[spec]] else d[[v]]
+            if(mcid.sd == "control") x <- x[d[[strata]] == strata_list[1]]
+            paste0(format(round(sd(x,na.rm=T)/2,digs_s),nsmall=digs_s), star)
+         }
+      })
+      tsts <- tsts[,c("var","mcid",setdiff(colnames(tsts),c("var","mcid"))),drop=FALSE]
+
+      # Fodnote kun hvis mindst én MCID er beregnet som SD/2
+      if(any(grepl("\\*$", tsts$mcid))){
+         if(is.null(mcid.note)){
+            mcid.note <- paste("MCID estimated as half a standard deviation (SD/2),",
+                               "a distribution-based method (Norman GR, Sloan JA, Wyrwich KW.",
+                               "Med Care. 2003;41(5):582-92).")
+         }
+         note <- paste0(star, " ", mcid.note)
+      }
    }
    tsts[tsts == "- (-;-)"] <- NA
    tsts <- tsts[, colSums(is.na(tsts)) < nrow(tsts), drop = FALSE]
@@ -743,12 +798,15 @@ nmz <- c(`var` = " ",
    `midp` = paste0("**McNemar's test**\\\n*p*-value"),
    `lm` = paste0("**Linear regression**\\\n*estimate (",nmzci,"%CI)*"),
    `lmer` = paste0("**Mixed effects linear regression**\\\n*estimate (",nmzci,"%CI)*"),
-   `glm` = paste0("**Logistic regression**\\\n*RR (",nmzci,"%CI)*"),
-   `glmer` = paste0("**Mixed effects logistic regression**\\\n*RR (",nmzci,"%CI)*"),
-   `rd.glm` = paste0("**Logistic regression**\\\n*RD (",nmzci,"%CI)*"),
-   `rd.glmer` = paste0("**Mixed effects logistic regression**\\\n*RD (",nmzci,"%CI)*"),
+   `glm` = paste0("**Log-binomial regression**\\\n*RR (",nmzci,"%CI)*"),
+   `glmer` = paste0("**GLMM (binomial, log link)**\\\n*RR (",nmzci,"%CI)*"),
+   `rd.glm` = paste0("**Log-binomial regression**\\\n*RD (",nmzci,"%CI)*"),
+   `rd.glmer` = paste0("**GLMM (binomial, log link)**\\\n*RD (",nmzci,"%CI)*"),
+   `nnt.glm` = paste0("**Log-binomial regression**\\\n*NNT (",nmzci,"%CI)*"),
+   `nnt.glmer` = paste0("**GLMM (binomial, log link)**\\\n*NNT (",nmzci,"%CI)*"),
    `auroc` = paste0("**AUROC**\\\n*AUC (",nmzci,"%CI)*"),
-   `cox` = paste0("**Cox Proportional-Hazards Model**\\\n*HR (",nmzci,"%CI)*"))
+   `cox` = paste0("**Cox Proportional-Hazards Model**\\\n*HR (",nmzci,"%CI)*"),
+   `mcid` = paste0("*MCID*"))
 
 txt_pval <- "*p*"
 colnames(tbl)[grepl("pval\\.",colnames(tbl))] <- txt_pval
@@ -777,9 +835,49 @@ if(sum(colnames(tbl) == "*p*") > 1){
 
 if(markdown){
    tbl[,1] <- gsub(" ","&nbsp;",tbl[,1])
-   pander::pander(tbl, keep.line.breaks = TRUE,split.tables=Inf, row.names = F,
-                  caption=caption)
+   out <- pander::pandoc.table.return(tbl, keep.line.breaks = TRUE, split.tables = Inf,
+                                      split.cells = Inf,
+                                      row.names = FALSE, caption = caption)
+   if(!is.null(note)) out <- paste0(out, "\n", note, "\n\n")
+   if(isTRUE(getOption("knitr.in.progress"))){
+      return(knitr::asis_output(out))
+   }else{
+      cat(out, "\n")
+      return(invisible(out))
+   }
 }else{
+   # Fodnoten følger med som attribut; pander() og rbind() håndterer den
+   attr(tbl, "note") <- note
+   class(tbl) <- c("clintools_tbl", "data.frame")
    return(tbl)
 }
+}
+
+#' @export
+rbind.clintools_tbl <- function(..., deparse.level = 1){
+   args <- list(...)
+   notes <- unique(unlist(lapply(args, function(a) attr(a, "note"))))
+   args <- lapply(args, function(a){ if(is.data.frame(a)) class(a) <- "data.frame"; a })
+   out <- do.call(rbind, args)
+   attr(out, "note") <- notes
+   class(out) <- c("clintools_tbl", "data.frame")
+   out
+}
+
+#' @exportS3Method pander::pander
+pander.clintools_tbl <- function(x, ...){
+   note <- attr(x, "note")
+   class(x) <- "data.frame"; attr(x, "note") <- NULL
+   # Escape stjerner, så de ikke bliver til kursiv
+   colnames(x) <- gsub("(^|\n)\\*SD/2", "\\1\\\\*SD/2", colnames(x))
+   x[] <- lapply(x, function(v) sub("([0-9])\\*$", "\\1\\\\*", v))
+   args <- list(...)
+   if(is.null(args$split.cells)) args$split.cells <- Inf
+   out <- do.call(pander::pandoc.table.return, c(list(x), args))
+   if(length(note) > 0){
+      out <- paste0(out, "\n", paste(sub("^\\*", "\\\\*", note), collapse = "\n\n"), "\n\n")
+   }
+   # pander() fanger selv output og sender det videre til knitr
+   cat(out, "\n")
+   return(invisible(out))
 }

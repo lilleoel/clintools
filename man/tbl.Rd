@@ -10,7 +10,7 @@ render.factor, tests, test.vars, paired,
    only_stats, strata.fixed, strata.random,
    time.to, present.missing, conf.level,
    zeroonetoyn,
-   markdown, caption, rd)
+   markdown, caption, rd, nnt, nnt.adverse, mcid, mcid.sd, mcid.note, fast)
 }
 \arguments{
 \item{df}{dataframe. (\code{df})}
@@ -56,6 +56,34 @@ render.factor, tests, test.vars, paired,
 \item{caption}{Table caption only in use when markdown is true (\code{string})}
 
 \item{rd}{if risk difference should be added as an output for logistic regressions (\code{boolean})}
+
+\item{nnt}{if number needed to treat should be added as an output for logistic regressions (\code{boolean}).
+NNT = 1/|RD|, derived from the marginal (standardised) risk difference, rounded up to whole patients.
+Always positive and labelled NNTB (benefit) or NNTH (harm) for the second level of \code{strata}
+compared with the first. When the RD confidence interval includes 0, the interval is shown as
+in Altman (BMJ 1998): \verb{NNTB a (NNTB b to inf to NNTH c)}. (\code{boolean})}
+
+\item{nnt.adverse}{if the event is undesirable (default), fewer events means benefit (NNTB).
+Set to \code{FALSE} for desirable events, e.g. remission. (\code{boolean})}
+
+\item{mcid}{minimal clinically important difference for numeric variables. \code{FALSE} (default)
+shows no column. \code{TRUE} shows SD/2 of each numeric variable.
+A named list, e.g. \code{list("GSI (short)" = 0.3, "GSI (long)" = "GSI (baseline)")}, sets
+defined values (numeric) or uses SD/2 of another column (character, e.g. baseline, as
+recommended by Norman et al. Med Care 2003;41:582-92); variables not in the list get SD/2.
+Values calculated as SD/2 are marked with *. (\code{boolean} or \code{list})}
+
+\item{mcid.sd}{which participants the SD for SD/2 is calculated from: \code{"pooled"} (default,
+both groups) or \code{"control"} (first level of \code{strata} only). (\code{string})}
+
+\item{mcid.note}{footnote shown below the table when at least one MCID is calculated as SD/2.
+\code{NULL} (default) uses a standard text citing Norman et al. (Med Care 2003); any string replaces it.
+With \code{markdown = TRUE} it is printed under the table. With \code{markdown = FALSE} it is kept as
+\code{attr(x, "note")}, survives \code{rbind()} of several tables, and is printed by \code{pander::pander()}. (\code{string})}
+
+\item{fast}{If TRUE, uses faster but less exact estimation: glmer is fitted once with
+nAGQ = 0 and no derivative checks, and Wald confidence intervals replace profile
+likelihood intervals for glm and lmer. Use for exploration; use FALSE for final results. (\code{boolean})}
 }
 \value{
 Returns summarised information in dataframe.

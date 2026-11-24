@@ -77,7 +77,13 @@ subgroups <- function(df, group, subgroups, outcome,
                       conf.level = 0.95, paired = F,
                       markdown = T, caption = "",
                       fig = F, debug = F, xlim = NULL,
-                      hide.zero.events = FALSE) {
+                      hide.zero.events = FALSE,
+                      render.numeric = c("mean (95%CI)", "median [IQR]"),
+                      title = NULL,
+                      fast = FALSE) {
+
+   render.numeric <- match.arg(render.numeric)
+   is_auc <- !is.na(test[1]) && test[1] == "auc"
 
    ####### HELPER FUNCTIONS #######
    format_p_value <- function(p_value, digs_p) {
@@ -112,6 +118,14 @@ subgroups <- function(df, group, subgroups, outcome,
          ucl = mean_val + t_val * se,
          n = n
       )
+   }
+
+   # Beregn median og IQR for kontinuerte variable
+   calc_median_iqr <- function(x) {
+      x <- na.omit(x)
+      if (length(x) == 0) return(list(est = NA, lcl = NA, ucl = NA, n = 0))
+      q <- quantile(x, c(0.5, 0.25, 0.75), names = FALSE)
+      list(est = q[1], lcl = q[2], ucl = q[3], n = length(x))
    }
 
    quickStat <- function(d, outcome, group, test, digs_s, digs_p,
@@ -193,18 +207,19 @@ subgroups <- function(df, group, subgroups, outcome,
             out$pval <- format_p_value(tst$p.value, digs_p)
 
          } else if (test == "auc") {
-            auc_values <- sapply(c("<", ">"), function(dir) {
-               suppressMessages(pROC::auc(d[[group]], d[[outcome]], direction = dir))
-            })
-            best_auc <- max(auc_values)
-            tst <- pROC::ci.auc(best_auc, conf.level = conf.level)
+            resp <- factor(d[[group]], levels = group_list)
+            r <- pROC::roc(response = resp, predictor = d[[outcome]],
+                           levels = group_list, direction = auc.direction,
+                           quiet = TRUE)
+            ci <- pROC::ci.auc(r, conf.level = conf.level)
 
             out$txt <- "auroc"
-            out$estci <- format_ci(tst[2], tst[1], tst[3], digs_s)
-            out$est <- tst[2]
-            out$lcl <- tst[1]
-            out$ucl <- tst[3]
+            out$estci <- format_ci(ci[2], ci[1], ci[3], digs_s)
+            out$est <- ci[2]
+            out$lcl <- ci[1]
+            out$ucl <- ci[3]
             out$pval <- NA
+            m1 <- r
 
          } else if (test %in% c("lm")) {
             if (!is.na(strata.random)) {
@@ -274,18 +289,24 @@ subgroups <- function(df, group, subgroups, outcome,
 
             if (!is.na(strata.random)) {
                fit_glmer_safe <- function(formel, data) {
-                  attempts <- list(
-                     list(args = list(family = binomial(log))),
-                     list(args = list(family = binomial(log), nAGQ = 0)),
-                     list(args = list(family = binomial(log),
-                                      control = lme4::glmerControl(optimizer = "bobyqa")))
-                  )
+                  attempts <- if (fast) {
+                     # Hurtig: Laplace springes over (nAGQ = 0), ingen gradient-tjek
+                     list(list(nAGQ = 0,
+                               control = lme4::glmerControl(optimizer = "nloptwrap",
+                                                            calc.derivs = FALSE)))
+                  } else {
+                     list(
+                        list(nAGQ = 1, control = lme4::glmerControl()),
+                        list(nAGQ = 0, control = lme4::glmerControl()),
+                        list(nAGQ = 1, control = lme4::glmerControl(optimizer = "bobyqa"))
+                     )
+                  }
 
-                  for (attempt in attempts) {
-                     result <- try(lme4::glmer(formel, data = data, !!!attempt$args), silent = TRUE)
-                     if (!inherits(result, "try-error")) {
-                        return(result)
-                     }
+                  for (a in attempts) {
+                     result <- try(lme4::glmer(formel, data = data, family = binomial(log),
+                                               nAGQ = a$nAGQ, control = a$control),
+                                   silent = TRUE)
+                     if (!inherits(result, "try-error")) return(result)
                   }
 
                   stop("Alle forsøg på at fit glmer mislykkedes.")
@@ -331,8 +352,10 @@ subgroups <- function(df, group, subgroups, outcome,
                                !grepl(":", pval$Parameter), "p"]
 
             } else if (out$txt == "glmer") {
-               res <- exp(cbind(lme4::fixef(m1), confint.default(m1,
-                                                                 level = conf.level)[-1, ]))
+               fe <- lme4::fixef(m1)
+               se <- sqrt(diag(as.matrix(vcov(m1))))
+               z <- qnorm((1 + conf.level) / 2)
+               res <- exp(cbind(fe, fe - z * se, fe + z * se))
                est <- res[grepl(group, rownames(res)) &
                              !grepl(":", rownames(res)), 1]
                lcl <- res[grepl(group, rownames(res)) &
@@ -421,7 +444,8 @@ subgroups <- function(df, group, subgroups, outcome,
 
    ####### MAIN FUNCTION #######
 
-   d <- df
+   d <- as.data.frame(df)
+   auc.direction <- "auto"
 
    # NAMED VARS
    if (!is.null(names(subgroups))) {
@@ -435,6 +459,12 @@ subgroups <- function(df, group, subgroups, outcome,
 
    d[[group]] <- as.factor(d[[group]])
    if (length(levels(d[[group]])) != 2) stop("Need two groups - not more, not fewer")
+   # Fast AUC-retning bestemt på hele datasættet
+   if (!is.na(test) && test == "auc") {
+      r0 <- pROC::roc(response = d[[group]], predictor = d[[outcome]],
+                      levels = levels(d[[group]]), quiet = TRUE)
+      auc.direction <- r0$direction
+   }
 
    # Tjek om outcome er kontinuert eller kategorisk
    is_continuous <- class(d[[outcome]]) %in% c("numeric", "integer")
@@ -539,6 +569,24 @@ subgroups <- function(df, group, subgroups, outcome,
       # Hvis der ikke er nok strata variabler tilbage, spring over
       if (length(strata_to_use) == 0 && all(is.na(strata_random_to_use))) {
          if (debug) cat("No strata variables - running without strata\n")
+      }
+
+      if (!is.na(test) && test == "auc") {
+         aucs <- do.call(rbind, lapply(valid_levels, function(lvl) {
+            dl <- d_temp[d_temp[[i]] == lvl, ]
+            r <- pROC::roc(response = factor(dl[[group]], levels = levels(d[[group]])),
+                           predictor = dl[[outcome]],
+                           levels = levels(d[[group]]),
+                           direction = auc.direction, quiet = TRUE)
+            c(auc = as.numeric(r$auc), var = as.numeric(pROC::var(r)))
+         }))
+         w <- 1 / aucs[, "var"]
+         pooled <- sum(w * aucs[, "auc"]) / sum(w)
+         Q <- sum(w * (aucs[, "auc"] - pooled)^2)
+         p_int <- pchisq(Q, df = nrow(aucs) - 1, lower.tail = FALSE)
+
+         tbl <- rbind(tbl, cbind(i, valid_levels, format_p_value(p_int, digs_p)))
+         next
       }
 
       if (debug) cat("Calling quickStat for reduced model...\n")
@@ -700,18 +748,22 @@ subgroups <- function(df, group, subgroups, outcome,
       }
 
       if (is_continuous) {
-         # For kontinuerte outcomes: beregn mean (95%CI) for hver gruppe
-         grp1_stats <- calc_mean_ci(tmpd[[outcome]][tmpd[[group]] == levels(tmpd[[group]])[1]], conf.level)
-         grp2_stats <- calc_mean_ci(tmpd[[outcome]][tmpd[[group]] == levels(tmpd[[group]])[2]], conf.level)
-
-         tmp$C <- paste0(format(round(grp1_stats$mean, digs_s), nsmall = digs_s), " (",
-                         format(round(grp1_stats$lcl, digs_s), nsmall = digs_s), ";",
-                         format(round(grp1_stats$ucl, digs_s), nsmall = digs_s), ")\n",
-                         "n=", grp1_stats$n)
-         tmp$E <- paste0(format(round(grp2_stats$mean, digs_s), nsmall = digs_s), " (",
-                         format(round(grp2_stats$lcl, digs_s), nsmall = digs_s), ";",
-                         format(round(grp2_stats$ucl, digs_s), nsmall = digs_s), ")\n",
-                         "n=", grp2_stats$n)
+         fmt_grp <- function(x) {
+            if (render.numeric == "median [IQR]") {
+               s <- calc_median_iqr(x)
+               br <- c(" [", ";", "]")
+            } else {
+               s <- calc_mean_ci(x, conf.level)
+               s$est <- s$mean
+               br <- c(" (", ";", ")")
+            }
+            paste0(format(round(s$est, digs_s), nsmall = digs_s), br[1],
+                   format(round(s$lcl, digs_s), nsmall = digs_s), br[2],
+                   format(round(s$ucl, digs_s), nsmall = digs_s), br[3], "\n",
+                   "n=", s$n)
+         }
+         tmp$C <- fmt_grp(tmpd[[outcome]][tmpd[[group]] == levels(tmpd[[group]])[1]])
+         tmp$E <- fmt_grp(tmpd[[outcome]][tmpd[[group]] == levels(tmpd[[group]])[2]])
       } else {
          # For dikotome outcomes: behold n/N
          tmp$C <- paste0(sum(tmpd[[group]] == levels(tmpd[[group]])[1] &
@@ -757,8 +809,8 @@ subgroups <- function(df, group, subgroups, outcome,
       if (is_continuous) {
          colnames(tbl2) <- c("",
                              "**Subgroup**",
-                             paste0("**", levels(d[[group]])[2], "**\\\n*mean (95%CI)*\\\n*n*"),
-                             paste0("**", levels(d[[group]])[1], "**\\\n*mean (95%CI)*\\\n*n*"),
+                             paste0("**", levels(d[[group]])[2], "**\\\n*", render.numeric, "*\\\n*n*"),
+                             paste0("**", levels(d[[group]])[1], "**\\\n*", render.numeric, "*\\\n*n*"),
                              paste0("**", unique(tbl$name), "**\\\n*",
                                     unique(tbl$estci_txt), "*"),
                              "**p-value**",
@@ -775,6 +827,7 @@ subgroups <- function(df, group, subgroups, outcome,
       }
 
       if (markdown) {
+         if (is_auc) tbl2[["**p-value**"]] <- NULL
          pander::pander(tbl2, keep.line.breaks = TRUE, split.tables = Inf, row.names = F,
                         caption = caption)
       } else {
@@ -815,8 +868,8 @@ subgroups <- function(df, group, subgroups, outcome,
       # Tilpas labels baseret på outcome type
       if (is_continuous) {
          x_labels <- c("Subgroups\n ",
-                       paste0(levels(d[[group]])[2], "\nmean (95%CI)\nn"),
-                       paste0(levels(d[[group]])[1], "\nmean (95%CI)\nn"),
+                       paste0(levels(d[[group]])[2], "\n", render.numeric, "\nn"),
+                       paste0(levels(d[[group]])[1], "\n", render.numeric, "\nn"),
                        paste0(unique(tbl$estci_txt), "\n "))
       } else {
          x_labels <- c("Subgroups",
@@ -841,6 +894,13 @@ subgroups <- function(df, group, subgroups, outcome,
             axis.text.y = element_text(vjust = 0.4),
             plot.margin = margin(10, 5, 5, 5)
          )
+
+      if (!is.null(title) && nchar(title) > 0) {
+         left <- left +
+            labs(title = bquote(underline(bold(.(title))))) +
+            theme(plot.title = element_text(size = 11, hjust = 0),
+                  plot.title.position = "plot")
+      }
 
       # Middle
       # Filtrer rækker ud hvor lcl eller ucl er infinite, samt zero-event rækker
@@ -885,7 +945,8 @@ subgroups <- function(df, group, subgroups, outcome,
          # Brug ALLE levels fra tbl2, ikke kun dem i tbl2_plot
          middle <- ggplot(tbl2_plot, aes(x = yaxis, y = est, ymin = lcl,
                                          ymax = ucl)) +
-            geom_hline(yintercept = if (is_continuous) 0 else 1, colour = "red") +
+            geom_hline(yintercept = if (!is.na(test) && test == "auc") 0.5
+                       else if (is_continuous) 0 else 1, colour = "red") +
             scale_x_discrete(limits = rev(levels(tbl2$yaxis)), drop = FALSE) +
             ylab(unique(tbl$estci_txt))
 
@@ -946,14 +1007,17 @@ subgroups <- function(df, group, subgroups, outcome,
          tbl2_right$pval[mask] <- if (is_continuous) "\n " else ""
       }
 
-      tmp <- cbind(tbl2_right$yaxis, stack(tbl2_right[, colnames(tbl2_right) %in% c("pval", "p_interaction")]))
+      right_cols <- if (is_auc) "p_interaction" else c("pval", "p_interaction")
+      right_labels <- c(pval = "p-value", p_interaction = "p-value\nfor interaction")[right_cols]
+      if (is_continuous) right_labels <- paste0(right_labels, "\n ")
+
+      tmp <- cbind(tbl2_right$yaxis, stack(tbl2_right[, right_cols, drop = FALSE]))
       colnames(tmp)[1] <- "yaxis"
 
       right <- ggplot(tmp, aes(y = yaxis, x = ind, label = values)) +
          geom_text(size = 3, vjust = 0.4, lineheight = 0.85) +
          scale_x_discrete(position = "top", expand = expansion(mult = c(0.2, 0.5)),
-                          labels = c(paste0("p-value", if(is_continuous) "\n " else ""),
-                                     paste0("p-value\nfor interaction", if(is_continuous) "\n " else ""))) +
+                          labels = right_labels) +
          scale_y_discrete(limits = rev, drop = FALSE) +
          labs(y = NULL, x = NULL) +
          theme_classic() +
@@ -967,7 +1031,8 @@ subgroups <- function(df, group, subgroups, outcome,
             plot.margin = margin(10, 5, 5, 5)
          )
 
-      print(patchwork::wrap_plots(left, middle, right, widths = c(4, 3, 2)))
+      print(patchwork::wrap_plots(left, middle, right,
+                                  widths = c(4, 3, if (is_auc) 1.2 else 2)))
 
    }
 }
