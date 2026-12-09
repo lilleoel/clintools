@@ -43,14 +43,14 @@
 # filter="missing"
 #  filter = "all"; blind = F
 
-cdm.miss <- function(df, id, cols, fudate = NULL, lostFU = NULL, filter = "all", blind = F, caption=T){
+cdm.miss <- function(df, id, cols, fudate = NULL, lostFU = NULL, filter = "all", blind = F, caption=T, asof = Sys.Date()){
    df <- data.frame(df,check.names = F)
    if(length(cols) > 25) stop("No more than 25 columns can be monitored")
 
    #Create new dataframe
    if(is.null(fudate)){
       fudate <- paste0("fudate",1:length(cols))
-      df[,paste0("fudate",1:length(cols))] <- as.character(Sys.Date()-1)
+      df[,paste0("fudate",1:length(cols))] <- as.character(as.Date(asof)-1)
       df[,paste0("fudate",1:length(cols))] <- lapply(df[,paste0("fudate",1:length(cols))], as.Date)
    }else if(length(fudate) == 1){
       df[,paste0("fudate",1:length(cols))] <- as.character(df[[fudate]])
@@ -77,9 +77,9 @@ cdm.miss <- function(df, id, cols, fudate = NULL, lostFU = NULL, filter = "all",
    for(i in 1:length(cols)){
       tmp[,cols[i]] <- is.na(tmp[,cols[i]])*1
       tmp[[fudate[i]]] <- as.numeric(round(
-         difftime(Sys.Date(),as.Date(tmp[[fudate[i]]]),units="days")))
-      tmp[tmp[[fudate[i]]] < 0 & tmp[,cols[i]] == 1,cols[i]] <- 2
-      tmp[tmp[[lostFU]] & tmp[[cols[i]]] > 0,cols[i]] <- 3
+         difftime(as.Date(asof),as.Date(tmp[[fudate[i]]]),units="days")))
+      tmp[which(tmp[[fudate[i]]] < 0 & tmp[,cols[i]] == 1),cols[i]] <- 2
+      tmp[which(tmp[[lostFU]] & tmp[[cols[i]]] > 0),cols[i]] <- 3
 
       tmp[tmp[[cols[i]]] != 1,fudate[i]] <- NA
    }

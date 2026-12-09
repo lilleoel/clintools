@@ -34,13 +34,13 @@
 # rolling.average <- NA
 # caption=T
 
-cdm.status <- function(d, sample.size, planned.years=2, rolling.average=10, caption=T){
+cdm.status <- function(d, sample.size, planned.years=2, rolling.average=10, caption=T, asof=Sys.Date()){
    out <- NULL
 
    # Create data.frame
    tmp <- as.Date(d[order(d)])
    tmp <- aggregate(tmp,by=list(tmp),length)
-   tmp <- rbind(tmp,data.frame(`Group.1`=Sys.Date(),`x`=0))
+   tmp <- rbind(tmp,data.frame(`Group.1`=as.Date(asof),`x`=0))
    colnames(tmp) <- c("Date","n")
    tmp <- tmp[order(tmp$Date),]
    tmp <- rbind(c(NA,0),tmp)

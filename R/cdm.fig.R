@@ -82,6 +82,7 @@ cdm.fig <- function(df, col, site = NA, meta_title = NA, seedno=NA,
       zite <- "site"
    }
    tmp <- data.frame(tmp)
+   tmp$site_real <- as.character(tmp$site)
 
    if(!is.null(outliers)){
       tmp$outliers <- df[[outliers]]
@@ -145,7 +146,13 @@ cdm.fig <- function(df, col, site = NA, meta_title = NA, seedno=NA,
          }
 
       }else{
+         own <- tmp[!is.na(tmp$site_real) & tmp$site_real == setting, , drop = FALSE]
          tmp[[zite]] <- paste0("All (n=",nrow(tmp),")")
+         tmp <- tmp[,c(zite,"col")]
+         if(nrow(own) > 0 && any(!is.na(own$col))){
+            own[[zite]] <- paste0(setting," (n=",nrow(own),")")
+            tmp <- rbind(tmp, own[,c(zite,"col")])
+         }
       }
 
       tmp$col <- as.numeric(tmp$col)
@@ -209,9 +216,14 @@ cdm.fig <- function(df, col, site = NA, meta_title = NA, seedno=NA,
          colnames(tmp_all) <- c(zite,"col")
          tmp <- data.frame(table(rbind(tmp[,c(zite,"col")],tmp_all)))
       }else{
+         own <- tmp[!is.na(tmp$site_real) & tmp$site_real == setting, , drop = FALSE]
          tmp[[zite]] <- paste0("All (n=",nrow(tmp),")")
-         tmp <- data.frame(table(tmp[,c(zite,"col")]))
-
+         tmp <- tmp[,c(zite,"col")]
+         if(nrow(own) > 0 && any(!is.na(own$col))){
+            own[[zite]] <- paste0(setting," (n=",nrow(own),")")
+            tmp <- rbind(tmp, own[,c(zite,"col")])
+         }
+         tmp <- data.frame(table(tmp))
       }
 
       for(i in unique(tmp[[zite]])){
@@ -232,7 +244,7 @@ cdm.fig <- function(df, col, site = NA, meta_title = NA, seedno=NA,
       tmp$perc[grepl("NaN%|^0%$",tmp$perc)] <- ""
 
       # second axis
-      if(setting == "full"){
+      if(length(site_levels) > 0){
          allvssite <- max(tmp[!grepl("^All",tmp[[zite]]),"sum"])/
             max(tmp[grepl("^All",tmp[[zite]]),"sum"])
          tmp[!grepl("^All",tmp[[zite]]),"n_Freq"] <- tmp[!grepl("^All",tmp[[zite]]),"Freq"]/allvssite
